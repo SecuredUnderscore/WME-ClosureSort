@@ -1,0 +1,3 @@
+[submodule ".wme-context"]
+	path = .wme-context
+	url = https://github.com/SecuredUnderscore/WME-Claude-Context.git
