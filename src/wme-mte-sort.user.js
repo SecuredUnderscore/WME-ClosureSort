@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         WME Closure Sort
 // @namespace    https://github.com/SecuredUnderscore/WME-ClosureSort
-// @version      1.0.0
+// @version      1.0.1
 // @description  Sort the segment closures list in the WME Road Closures tab: Default / Future / Ended.
 // @author       SecuredUnderscore
 // @match        https://www.waze.com/editor*
@@ -25,6 +25,8 @@
  │  SDK LAYER   selection → RoadClosures.getAll() filtered by segmentId.       │
  │              SDK `status` is authoritative (the panel chip is NOT — an      │
  │              overlapping "inactive duplicate" renders a not-started chip).  │
+ │              If getAll() throws, the same fields are read from              │
+ │              W.model.roadClosures instead (see closuresFromModel).          │
  │      │                                                                     │
  │  DOM ADAPTER Panel cards (wz-card.closureCard) carry NO closure id, and the │
  │              card count ≠ SDK count (WME merges duplicates). So map each     │
@@ -58,6 +60,18 @@
    Stable anchors: .closures-tab .closures-list .full-closures .partial-closures
    .closure-status-chip ; cards via [class*="closureCard"]. Only the --<hash>
    suffixes churn between builds.
+
+ PANEL DOM (WME v2.385 beta): .closures-list, .full-closures, .partial-closures and
+   .closure-status-chip are gone; those elements now have hashed class names only.
+   wz-tab.closures-tab
+     div.closures.closures--<hash>
+       div.container--<hash>
+         div.closuresList--<hash>   (flex column)   ← was div.closures-list
+           [ our sort dropdown ]    ← injected as first child
+           div                      (no class)
+             div.fullClosures--<hash>     (flex column) → wz-card.closureCard--<hash> ×N
+             div.partialClosures--<hash>  (flex column, often display:none/empty)
+           div.addClosuresButtonsContainer--<hash>
 */
 
 (function () {
@@ -74,9 +88,9 @@
   const UP_STATUSES = new Set(['NOT_STARTED', 'ACTIVE']); // group U; all others → group O
 
   const CONFIG = {
-    // Stable panel anchors (hash suffixes stripped).
+    // Panel anchors. The list is matched by its old plain class and by its hashed one.
     tabSelector: '.closures-tab, [class*="closures--"]',
-    listSelector: '.closures-list',
+    listSelector: '.closures-list, [class*="closuresList" i]',
     cardSelector: '[class*="closureCard" i]',
     debounceMs: 100,
     dropdownId: 'closure-sort-control',
@@ -155,15 +169,33 @@
     return new Set(sel.ids);
   }
 
+  // Fallback for when the SDK's RoadClosures.getAll() throws. In WME v2.382 and
+  // v2.385 it throws for the whole list ("Cannot read properties of null (reading
+  // 'map')") as soon as one loaded closure has no `attributions`. Reads the same
+  // five fields the SDK returns, from the same attributes the SDK reads them from.
+  function closuresFromModel() {
+    try {
+      return window.W.model.roadClosures.getObjectArray().map((c) => ({
+        id: c.getID(),
+        segmentId: c.getAttribute('segID'),
+        status: c.getAttribute('closureStatus'),
+        startDate: c.getAttribute('startDate'),
+        endDate: c.getAttribute('endDate'),
+      }));
+    } catch (_) { return []; }
+  }
+
   // All road closures for the current selection, keyed for card matching.
   function closuresForSelection() {
     const segIds = selectedSegmentIds();
     if (!segIds) return [];
-    const out = [];
+    let all;
     try {
-      for (const c of _sdk.DataModel.RoadClosures.getAll()) if (segIds.has(c.segmentId)) out.push(c);
-    } catch (_) {}
-    return out;
+      all = _sdk.DataModel.RoadClosures.getAll();
+    } catch (_) {
+      all = closuresFromModel();
+    }
+    return all.filter((c) => segIds.has(c.segmentId));
   }
 
   // Index closures by date fingerprint → queue (handles identical-date collisions).
